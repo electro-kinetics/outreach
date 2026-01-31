@@ -1,0 +1,6 @@
+name,domain,industry,size,employee_count,location,description,technologies,pain_points,why_target
+Acme Corporation,acmecorp.com,Technology,51-200,150,San Francisco,Leading provider of cloud infrastructure solutions,AWS;Python;Kubernetes,scaling issues;manual processes,High growth company in our target market
+Beta Startup,betastart.io,SaaS,11-50,35,New York,B2B SaaS platform for sales teams,React;Node.js;PostgreSQL,lead generation;outreach efficiency,Perfect ICP match
+GrowthCo,growthco.com,Marketing,51-200,80,Austin,Performance marketing agency,Google Ads;Facebook;HubSpot,client reporting;automation,Growing agency needing our solution
+FinTech AI,fintech.ai,Financial Services,201-500,350,Boston,AI-powered financial analysis platform,Python;TensorFlow;AWS,data processing;compliance,Enterprise potential with technical needs
+Enterprise Solutions,enterprise.com,Enterprise Software,501-1000,750,Chicago,Enterprise resource planning software,Java;Oracle;SAP,integration complexity;customization,Large deal potential

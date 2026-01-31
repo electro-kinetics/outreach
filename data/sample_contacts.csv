@@ -1,0 +1,6 @@
+email,first_name,last_name,title,company_name,industry,company_size,location,linkedin_url,notes,tags
+john.smith@acmecorp.com,John,Smith,CEO,Acme Corporation,Technology,51-200,San Francisco,https://linkedin.com/in/johnsmith,Met at TechCrunch Disrupt,tech;ceo;warm-lead
+sarah.jones@betastart.io,Sarah,Jones,VP of Sales,Beta Startup,SaaS,11-50,New York,https://linkedin.com/in/sarahjones,Referred by Mike,saas;sales;referral
+michael.chen@growthco.com,Michael,Chen,Head of Growth,GrowthCo,Marketing,51-200,Austin,https://linkedin.com/in/michaelchen,Active on Twitter,marketing;growth
+emily.wong@fintech.ai,Emily,Wong,CTO,FinTech AI,Financial Services,201-500,Boston,https://linkedin.com/in/emilywong,Technical decision maker,fintech;technical
+david.miller@enterprise.com,David,Miller,Director of Operations,Enterprise Solutions,Enterprise Software,501-1000,Chicago,https://linkedin.com/in/davidmiller,Large company potential,enterprise;operations
