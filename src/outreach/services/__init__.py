@@ -6,6 +6,7 @@ from outreach.services.email_sender import EmailSender
 from outreach.services.campaign_runner import CampaignRunner
 from outreach.services.response_analyzer import ResponseAnalyzer
 from outreach.services.data_importer import DataImporter
+from outreach.services.email_finder import EmailFinder
 
 __all__ = [
     "Database",
@@ -14,4 +15,5 @@ __all__ = [
     "CampaignRunner",
     "ResponseAnalyzer",
     "DataImporter",
+    "EmailFinder",
 ]

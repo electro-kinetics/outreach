@@ -19,6 +19,7 @@ from outreach.services.data_importer import DataImporter
 from outreach.services.database import Database
 from outreach.services.email_sender import EmailSender
 from outreach.services.response_analyzer import ResponseAnalyzer
+from outreach.services.email_finder import EmailFinder, find_emails_bulk
 
 # Set up logging
 logging.basicConfig(
@@ -99,6 +100,96 @@ def import_companies(
         f"[green]Imported {stats['imported']} companies[/green], "
         f"[yellow]skipped {stats['skipped']}[/yellow]"
     )
+
+
+# ============================================================================
+# EMAIL FINDER COMMANDS
+# ============================================================================
+
+
+@app.command()
+def find_emails(
+    url: Optional[str] = typer.Argument(None, help="Single website URL to search"),
+    file: Optional[Path] = typer.Option(None, "--file", "-f", help="File with URLs (one per line)"),
+    include_generic: bool = typer.Option(False, "--generic", help="Include generic emails (info@, contact@)"),
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Save results to CSV"),
+):
+    """Find contact emails from website URLs."""
+    if not url and not file:
+        console.print("[red]Provide either a URL or --file with URLs[/red]")
+        raise typer.Exit(1)
+
+    urls = []
+    if url:
+        urls.append(url)
+    if file:
+        if not file.exists():
+            console.print(f"[red]File not found: {file}[/red]")
+            raise typer.Exit(1)
+        urls.extend([line.strip() for line in file.read_text().splitlines() if line.strip()])
+
+    console.print(f"[bold]Searching {len(urls)} website(s) for emails...[/bold]\n")
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console,
+    ) as progress:
+        progress.add_task(f"Scanning {len(urls)} sites...", total=None)
+        results = find_emails_bulk(urls, include_generic=include_generic)
+
+    # Display results
+    table = Table(title="Email Finder Results")
+    table.add_column("Domain", style="cyan")
+    table.add_column("Personal Emails", style="green")
+    table.add_column("Generic Emails", style="dim")
+    table.add_column("Pages")
+
+    all_emails = []
+    for r in results:
+        if r.get("success"):
+            personal = ", ".join(r.get("personal_emails", [])[:3]) or "-"
+            generic = ", ".join(r.get("generic_emails", [])[:2]) or "-"
+            table.add_row(
+                r.get("domain", "?"),
+                personal,
+                generic,
+                str(r.get("pages_checked", 0)),
+            )
+            for email in r.get("emails", []):
+                all_emails.append({"domain": r["domain"], "email": email})
+        else:
+            table.add_row(r.get("url", "?"), f"[red]{r.get('error', 'Failed')}[/red]", "-", "-")
+
+    console.print(table)
+    console.print(f"\n[bold]Total emails found: {len(all_emails)}[/bold]")
+
+    # Save to CSV if requested
+    if output and all_emails:
+        import csv
+        with open(output, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=["domain", "email"])
+            writer.writeheader()
+            writer.writerows(all_emails)
+        console.print(f"[green]Saved to {output}[/green]")
+
+
+@app.command()
+def guess_email(
+    first_name: str = typer.Argument(..., help="First name"),
+    last_name: str = typer.Argument(..., help="Last name"),
+    domain: str = typer.Argument(..., help="Company domain (e.g., acme.com)"),
+):
+    """Generate possible email formats for a person."""
+    finder = EmailFinder()
+    guesses = finder.guess_email_format(first_name, last_name, domain)
+
+    console.print(f"\n[bold]Possible emails for {first_name} {last_name} @ {domain}:[/bold]\n")
+    for i, email in enumerate(guesses, 1):
+        style = "green" if i <= 3 else "dim"
+        console.print(f"  [{style}]{i}. {email}[/{style}]")
+
+    console.print(f"\n[dim]Most common patterns are listed first[/dim]")
 
 
 @app.command()
