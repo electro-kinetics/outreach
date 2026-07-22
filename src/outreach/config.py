@@ -19,6 +19,11 @@ class Settings(BaseSettings):
     # AI Configuration
     anthropic_api_key: str = Field(default="")
 
+    # Gojiberry Connector
+    gojiberry_api_key: str = Field(default="")
+    gojiberry_api_url: str = Field(default="https://api.gojiberry.ai")
+    gojiberry_act_as_user_id: Optional[str] = Field(default=None)
+
     # Email Configuration
     smtp_host: str = Field(default="smtp.gmail.com")
     smtp_port: int = Field(default=587)

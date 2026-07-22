@@ -12,14 +12,21 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
 from outreach.config import settings
-from outreach.models import Campaign, CampaignStep, ContactStatus, StepTrigger
+from outreach.gojiberry import (
+    CampaignDashboard,
+    EnrollmentPipeline,
+    InboxTriage,
+    build_client,
+)
+from outreach.gojiberry.client import GojiberryAPIError
+from outreach.models import Campaign, CampaignStep, StepTrigger
 from outreach.services.ai_engine import AIEngine
 from outreach.services.campaign_runner import CampaignRunner
 from outreach.services.data_importer import DataImporter
 from outreach.services.database import Database
+from outreach.services.email_finder import EmailFinder, find_emails_bulk
 from outreach.services.email_sender import EmailSender
 from outreach.services.response_analyzer import ResponseAnalyzer
-from outreach.services.email_finder import EmailFinder, find_emails_bulk
 
 # Set up logging
 logging.basicConfig(
@@ -189,7 +196,7 @@ def guess_email(
         style = "green" if i <= 3 else "dim"
         console.print(f"  [{style}]{i}. {email}[/{style}]")
 
-    console.print(f"\n[dim]Most common patterns are listed first[/dim]")
+    console.print("\n[dim]Most common patterns are listed first[/dim]")
 
 
 @app.command()
@@ -609,6 +616,214 @@ def init():
     )
 
     db.close()
+
+
+# ============================================================================
+# GOJIBERRY CONNECTOR COMMANDS
+# ============================================================================
+
+goji_app = typer.Typer(help="Gojiberry connector: dashboard, enrollment, inbox triage")
+app.add_typer(goji_app, name="goji")
+
+
+def _get_goji_client():
+    """Build a Gojiberry client or exit with a helpful message."""
+    if not settings.gojiberry_api_key:
+        console.print(
+            "[red]GOJIBERRY_API_KEY is not set.[/red] "
+            "Add it to your .env (see .env.example)."
+        )
+        raise typer.Exit(1)
+    return build_client(settings)
+
+
+@goji_app.command("dashboard")
+def goji_dashboard(
+    active_only: bool = typer.Option(False, "--active-only", help="Only active campaigns"),
+    json_out: Optional[Path] = typer.Option(None, "--json", help="Also write the report as JSON"),
+):
+    """Campaign performance dashboard: reply & acceptance rates per campaign/seat."""
+    client = _get_goji_client()
+    dashboard = CampaignDashboard(client)
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console,
+    ) as progress:
+        progress.add_task("Crunching campaign metrics...", total=None)
+        try:
+            report = dashboard.build(active_only=active_only)
+        except GojiberryAPIError as exc:
+            console.print(f"[red]Gojiberry API error: {exc}[/red]")
+            raise typer.Exit(1)
+
+    table = Table(title="Campaign Performance")
+    table.add_column("Campaign", style="cyan")
+    table.add_column("Seat", style="dim")
+    table.add_column("Active")
+    table.add_column("Contacts", justify="right")
+    table.add_column("Invited", justify="right")
+    table.add_column("Accepted", justify="right")
+    table.add_column("Accept %", style="green", justify="right")
+    table.add_column("Replies", justify="right")
+    table.add_column("Reply %", style="green", justify="right")
+
+    for c in report.campaigns:
+        table.add_row(
+            c.name[:34],
+            str(c.seat_id or "-"),
+            "Yes" if c.active else "No",
+            str(c.total_contacts),
+            str(c.invited),
+            str(c.accepted),
+            f"{c.acceptance_rate:.1f}%",
+            str(c.replied),
+            f"{c.reply_rate:.1f}%",
+        )
+    console.print(table)
+
+    seat_table = Table(title="Per-Seat Rollup")
+    seat_table.add_column("Seat", style="cyan")
+    seat_table.add_column("Campaigns", justify="right")
+    seat_table.add_column("Contacts", justify="right")
+    seat_table.add_column("Accept %", style="green", justify="right")
+    seat_table.add_column("Reply %", style="green", justify="right")
+    for s in report.seats:
+        seat_table.add_row(
+            str(s.seat_id or "-"),
+            str(s.campaigns),
+            str(s.total_contacts),
+            f"{s.acceptance_rate:.1f}%",
+            f"{s.reply_rate:.1f}%",
+        )
+    console.print(seat_table)
+
+    totals = report.totals
+    console.print(
+        Panel(
+            f"[bold]{totals.campaigns}[/bold] campaigns · "
+            f"[bold]{totals.total_contacts}[/bold] contacts · "
+            f"[green]{totals.acceptance_rate:.1f}%[/green] accept · "
+            f"[green]{totals.reply_rate:.1f}%[/green] reply",
+            title="Totals",
+        )
+    )
+
+    if json_out:
+        import json as _json
+
+        json_out.write_text(_json.dumps(report.to_dict(), indent=2))
+        console.print(f"[green]Wrote {json_out}[/green]")
+
+
+@goji_app.command("enroll")
+def goji_enroll(
+    campaign_id: Optional[int] = typer.Option(None, "--campaign", help="Target campaign ID"),
+    target_list_id: Optional[int] = typer.Option(None, "--list", help="Existing target list ID"),
+    source_list_id: Optional[int] = typer.Option(None, "--from-list", help="Source list ID"),
+    no_enrich: bool = typer.Option(False, "--no-enrich", help="Skip email enrichment"),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Max contacts to enroll"),
+):
+    """Enroll leads: source → enrich emails → add to a campaign-linked list."""
+    if source_list_id is None:
+        console.print("[red]Provide --from-list to source leads from.[/red]")
+        raise typer.Exit(1)
+    if campaign_id is None and target_list_id is None:
+        console.print("[red]Provide --campaign or --list as the enrollment target.[/red]")
+        raise typer.Exit(1)
+
+    client = _get_goji_client()
+    pipeline = EnrollmentPipeline(client)
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console,
+    ) as progress:
+        progress.add_task("Sourcing, enriching, enrolling...", total=None)
+        try:
+            result = pipeline.run(
+                campaign_id=campaign_id,
+                target_list_id=target_list_id,
+                source_list_id=source_list_id,
+                enrich=not no_enrich,
+                limit=limit,
+            )
+        except GojiberryAPIError as exc:
+            console.print(f"[red]Gojiberry API error: {exc}[/red]")
+            raise typer.Exit(1)
+
+    console.print(
+        Panel(
+            f"[bold]Sourced:[/bold] {result.sourced}\n"
+            f"[green]Enriched:[/green] {result.enriched}  "
+            f"[yellow]Enrich failed:[/yellow] {result.enrich_failed}  "
+            f"[dim]No email:[/dim] {result.skipped_no_email}\n"
+            f"[bold green]Added to list {result.target_list_id}:[/bold green] {result.added}",
+            title="Enrollment Results",
+        )
+    )
+    if result.errors:
+        console.print("\n[red]Errors:[/red]")
+        for err in result.errors[:5]:
+            console.print(f"  - {err}")
+
+
+@goji_app.command("triage")
+def goji_triage(
+    seat_id: Optional[int] = typer.Option(None, "--seat", help="Filter to one LinkedIn seat"),
+    limit: int = typer.Option(15, "--limit", help="Max threads to surface"),
+    drafts: bool = typer.Option(True, "--drafts/--no-drafts", help="Draft replies"),
+):
+    """Surface interested/unread inbox threads and draft replies."""
+    client = _get_goji_client()
+    triage = InboxTriage(client)
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console,
+    ) as progress:
+        progress.add_task("Scanning unibox...", total=None)
+        try:
+            items = triage.surface(seat_id=seat_id, limit=limit)
+            if drafts:
+                items = triage.draft_replies(items)
+        except GojiberryAPIError as exc:
+            console.print(f"[red]Gojiberry API error: {exc}[/red]")
+            raise typer.Exit(1)
+
+    if not items:
+        console.print("[green]Inbox clear — nothing interested or unread.[/green]")
+        return
+
+    table = Table(title=f"Inbox Triage ({len(items)} threads)")
+    table.add_column("Pri", justify="right", style="bold")
+    table.add_column("Attendee", style="cyan")
+    table.add_column("Seat", style="dim")
+    table.add_column("Status")
+    table.add_column("Last message")
+    for item in items:
+        status = ", ".join(item.reasons) or "-"
+        table.add_row(
+            str(item.priority),
+            item.attendee[:24],
+            str(item.seat_id or "-"),
+            status,
+            (item.last_message[:50] + "…") if len(item.last_message) > 50 else item.last_message,
+        )
+    console.print(table)
+
+    if drafts:
+        for item in items[:5]:
+            if item.draft_reply:
+                console.print(
+                    Panel(
+                        item.draft_reply,
+                        title=f"Draft → {item.attendee} (thread {item.thread_id})",
+                    )
+                )
 
 
 if __name__ == "__main__":
